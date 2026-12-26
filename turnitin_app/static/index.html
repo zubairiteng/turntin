@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Turnitin Quick Submit — Edge Automation</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="container">
+    <header class="header">
+      <div>
+        <h1>Turnitin Quick Submit</h1>
+        <p class="subtitle">Reuses your signed-in Microsoft Edge session • Local reports only (no email)</p>
+      </div>
+      <div class="badge-edge" id="edge-hint">Edge CDP: http://127.0.0.1:9222</div>
+    </header>
+
+    <div class="grid">
+      <!-- Left: Submission Form -->
+      <section class="card">
+        <h2>New Submission</h2>
+        <form id="submit-form">
+          <div class="field">
+            <label for="file_path">Paper File (PDF or Word)</label>
+            <div class="input-row">
+              <input id="file_path" name="file_path" type="text" placeholder="C:\Users\...\paper.pdf" required />
+              <button type="button" class="btn-secondary" id="btn-browse-file">Browse…</button>
+            </div>
+          </div>
+
+          <div class="two-col">
+            <div class="field">
+              <label for="first_name">First Name</label>
+              <input id="first_name" name="first_name" type="text" placeholder="Ayesha" required />
+            </div>
+            <div class="field">
+              <label for="last_name">Last Name</label>
+              <input id="last_name" name="last_name" type="text" placeholder="Khan" required />
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="submission_title">Submission Title</label>
+            <input id="submission_title" name="submission_title" type="text" placeholder="Research Paper Final Draft" required />
+          </div>
+
+          <div class="field">
+            <label for="output_folder">Local Folder for Saving Reports</label>
+            <div class="input-row">
+              <input id="output_folder" name="output_folder" type="text" placeholder="C:\Users\...\TurnitinReports" required />
+              <button type="button" class="btn-secondary" id="btn-browse-folder">Browse…</button>
+            </div>
+          </div>
+
+          <details class="advanced">
+            <summary>Advanced Edge Connection</summary>
+            <div class="field" style="margin-top: 8px;">
+              <label for="cdp_url">Microsoft Edge Debugging URL</label>
+              <input id="cdp_url" name="cdp_url" type="text" value="http://127.0.0.1:9222" />
+            </div>
+          </details>
+
+          <div id="form-error" class="alert alert-error hidden"></div>
+
+          <button type="submit" class="btn-primary" id="btn-start">Start Quick Submit</button>
+        </form>
+
+        <hr class="divider" />
+        <h3>Saved &amp; Recent Runs</h3>
+        <div id="jobs-list" class="jobs-list">
+          <p class="muted">No runs yet.</p>
+        </div>
+      </section>
+
+      <!-- Right: Live Progress & Results -->
+      <section class="card" id="run-panel">
+        <div class="run-header">
+          <div>
+            <h2 id="run-title">Run Progress &amp; Results</h2>
+            <div class="meta-row">
+              <span>Submission ID: <strong id="run-submission-id">—</strong></span>
+              <span>Confirmed: <strong id="run-confirm-ts">—</strong></span>
+            </div>
+          </div>
+          <span class="status-pill" id="run-status">IDLE</span>
+        </div>
+
+        <!-- Error / Recovery Banner -->
+        <div id="recovery-box" class="alert alert-warn hidden">
+          <div class="alert-title" id="recovery-title">Action Required</div>
+          <p id="recovery-message"></p>
+          <p class="recovery-next"><strong>Next recovery action:</strong> <span id="recovery-action"></span></p>
+          <div class="action-buttons" id="recovery-buttons"></div>
+        </div>
+
+        <!-- Separate Results -->
+        <div class="results-grid">
+          <div class="result-card">
+            <div class="result-label">Turnitin Similarity</div>
+            <div class="result-value" id="sim-value">—</div>
+            <div class="result-sub" id="sim-status">Not checked yet</div>
+            <div class="saved-path" id="sim-path">No PDF saved yet</div>
+            <a id="btn-dl-sim" class="btn-download disabled" href="#" download>Download Similarity Report</a>
+          </div>
+
+          <div class="result-card">
+            <div class="result-label">AI Writing Detection</div>
+            <div class="result-value" id="ai-value">—</div>
+            <div class="result-sub" id="ai-status">Not checked yet</div>
+            <div class="saved-path" id="ai-path">No PDF saved yet</div>
+            <a id="btn-dl-ai" class="btn-download disabled" href="#" download>Download AI Writing Report</a>
+          </div>
+        </div>
+
+        <!-- 2-3 Line Summary -->
+        <div class="summary-box" id="summary-box">
+          <div class="summary-label">Summary</div>
+          <pre id="summary-text" class="summary-text">Start a run to view the Turnitin similarity and AI writing summary.</pre>
+        </div>
+
+        <!-- Stage Timeline -->
+        <h3>Stage Progress</h3>
+        <div id="stages-timeline" class="timeline">
+          <p class="muted">Waiting to start…</p>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
