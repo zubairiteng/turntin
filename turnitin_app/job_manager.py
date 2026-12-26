@@ -50,6 +50,8 @@ class JobManager:
         self.recheck_delay_seconds = recheck_delay_seconds
         self._timers: Dict[str, threading.Timer] = {}
         self._active_jobs: set[str] = set()
+        self._login_events: Dict[str, threading.Event] = {}
+        self._stop_event = threading.Event()
         self._lock = threading.RLock()
 
     def startup(self) -> None:
@@ -77,10 +79,13 @@ class JobManager:
             self._schedule_ai_recheck(job.job_id, delay)
 
     def shutdown(self) -> None:
+        self._stop_event.set()
         with self._lock:
             for timer in self._timers.values():
                 timer.cancel()
             self._timers.clear()
+            for ev in self._login_events.values():
+                ev.set()
 
     def validate_inputs(self, data: JobInput) -> None:
         fpath = Path(data.file_path.strip())
@@ -127,6 +132,12 @@ class JobManager:
         if job.status == JobStatus.WAITING_AI_RECHECK:
             self.recheck_ai_now(job_id)
             return self.store.get_job(job_id)  # type: ignore[return-value]
+
+        with self._lock:
+            ev = self._login_events.get(job_id)
+            if ev is not None and job_id in self._active_jobs:
+                ev.set()
+                return job
 
         # If submission_id already exists, resume from inbox/report retrieval; never re-submit!
         mode = "retrieve_reports" if job.submission_id else "full"
@@ -224,11 +235,53 @@ class JobManager:
                 )
                 browser = connect_to_edge(p, job.inputs.cdp_url)
                 context, page = find_or_open_turnitin_tab(browser, job.inputs.turnitin_url)
+                if any(s.stage == "auth_required" for s in job.stages):
+                    page.reload(wait_until="domcontentloaded", timeout=20000)
                 try:
                     ensure_signed_in(page)
-                except LoginRequiredError:
-                    page.reload(wait_until="domcontentloaded", timeout=20000)
-                    ensure_signed_in(page)
+                except LoginRequiredError as exc:
+                    ev = threading.Event()
+                    with self._lock:
+                        self._login_events[job_id] = ev
+                    self._set_pause_or_error(
+                        job_id,
+                        status=JobStatus.PAUSED_LOGIN,
+                        stage="auth_required",
+                        message=f"{exc} Waiting for you to sign in and complete OTP in Edge...",
+                        recovery_action="Complete login/OTP in Edge (auto-resumes) or click 'Resume After Login'.",
+                    )
+                    try:
+                        logged_in = False
+                        for _ in range(150):  # Up to 5 minutes (150 * 2s)
+                            if self._stop_event.is_set():
+                                break
+                            signaled = ev.wait(timeout=2.0)
+                            if signaled:
+                                ev.clear()
+                                try:
+                                    ensure_signed_in(page)
+                                    logged_in = True
+                                    break
+                                except LoginRequiredError:
+                                    page.reload(wait_until="domcontentloaded", timeout=20000)
+                            try:
+                                ensure_signed_in(page)
+                                logged_in = True
+                                break
+                            except LoginRequiredError:
+                                continue
+                        if not logged_in:
+                            raise exc
+                    finally:
+                        with self._lock:
+                            self._login_events.pop(job_id, None)
+
+                    job = self.store.get_job(job_id)
+                    if job:
+                        job.status = JobStatus.RUNNING
+                        job.error_message = None
+                        job.recovery_action = None
+                        self.store.upsert_job(job)
                 self.store.append_stage(
                     job_id,
                     stage="connect_edge",

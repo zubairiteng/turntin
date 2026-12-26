@@ -66,7 +66,7 @@ def find_or_open_turnitin_tab(
     # Fallback: open Turnitin in the primary active context (reusing cookies/session)
     primary_ctx = contexts[0]
     page = primary_ctx.new_page()
-    dest = target_base or "https://www.turnitin.com/"
+    dest = target_base or DEFAULT_TURNITIN_URL
     page.goto(dest, wait_until="domcontentloaded", timeout=30000)
     page.bring_to_front()
     return primary_ctx, page

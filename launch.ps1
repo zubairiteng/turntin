@@ -71,7 +71,7 @@ if (Test-Port9222) {
         "--user-data-dir=`"$profileDir`"",
         "--no-first-run",
         "--no-default-browser-check",
-        "https://www.turnitin.com/"
+        "https://www.turnitin.com/t_home.asp?login=1&svr=01&lang=en_us&r=2.68477927684643"
     )
 
     $ready = $false

@@ -15,6 +15,9 @@ DEFAULT_TURNITIN_DOMAINS = (
 )
 
 # Optional override for local testing or custom institutional portals
+DEFAULT_TURNITIN_URL = (
+    "https://www.turnitin.com/t_home.asp?login=1&svr=01&lang=en_us&r=2.68477927684643"
+)
 CUSTOM_TURNITIN_URL = os.environ.get("TURNITIN_BASE_URL", "").strip()
 
 DATA_DIR = Path(

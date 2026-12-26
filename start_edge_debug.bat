@@ -16,6 +16,6 @@ if "%EDGE_EXE%"=="" (
 
 set "PROFILE_DIR=%UserProfile%\.turnitin_quick_submit\edge_profile"
 if not exist "%PROFILE_DIR%" mkdir "%PROFILE_DIR%"
-start "" "%EDGE_EXE%" --remote-debugging-port=9222 --user-data-dir="%PROFILE_DIR%" --no-first-run --no-default-browser-check https://www.turnitin.com/
+start "" "%EDGE_EXE%" --remote-debugging-port=9222 --user-data-dir="%PROFILE_DIR%" --no-first-run --no-default-browser-check "https://www.turnitin.com/t_home.asp?login=1&svr=01&lang=en_us&r=2.68477927684643"
 echo Dedicated Edge window launched with persistent Turnitin profile on port 9222.
 endlocal
