@@ -79,16 +79,19 @@ def _get_search_scopes(page: Page):
 
 
 def _find_checkbox_for_label(page: Page, label_text: str) -> Optional[Locator]:
-    # Accept minor punctuation variants (e.g. '&' vs 'and')
-    patterns = [label_text]
+    # Accept minor punctuation/spacing variants
+    patterns = [re.escape(label_text)]
     if "periodicals" in label_text.lower():
-        patterns.append("periodicals")
+        patterns.append(r"periodicals")
+    if "hec" in label_text.lower() and "pakistan" in label_text.lower():
+        patterns = [r"HEC[\s\-–:_]*Pakistan", r"Higher\s+Education\s+Commission.*Pakistan"]
 
     for scope in _get_search_scopes(page):
         for pat in patterns:
+            rx = re.compile(pat, re.IGNORECASE)
             # 1. Playwright's built-in label lookup
             try:
-                cb = scope.get_by_label(pat, exact=False)
+                cb = scope.get_by_label(rx)
                 if cb.count() > 0:
                     return cb.first
             except Exception:
@@ -96,7 +99,7 @@ def _find_checkbox_for_label(page: Page, label_text: str) -> Optional[Locator]:
 
             # 2. <label> containing text -> 'for' attribute or nested checkbox
             try:
-                lbl = scope.locator("label", has_text=re.compile(re.escape(pat), re.IGNORECASE))
+                lbl = scope.locator("label", has_text=rx)
                 if lbl.count() > 0:
                     first_lbl = lbl.first
                     for_attr = first_lbl.get_attribute("for")
@@ -112,13 +115,36 @@ def _find_checkbox_for_label(page: Page, label_text: str) -> Optional[Locator]:
 
             # 3. Classic Turnitin table row / container containing text + checkbox
             try:
-                row = scope.locator(
-                    "tr, div, li, p",
-                    has_text=re.compile(re.escape(pat), re.IGNORECASE),
-                ).filter(has=scope.locator("input[type='checkbox']"))
+                row = scope.locator("tr, div, li, p", has_text=rx).filter(
+                    has=scope.locator("input[type='checkbox']")
+                )
                 if row.count() > 0:
-                    # Pick the innermost/last matching container to avoid outer form wrappers
                     return row.last.locator("input[type='checkbox']").first
+            except Exception:
+                pass
+
+            # 4. JS DOM walker fallback: inspect every checkbox and its nearest row/parent text
+            try:
+                matched_idx = scope.evaluate(
+                    """(patternStr) => {
+                        const rx = new RegExp(patternStr, 'i');
+                        const boxes = Array.from(document.querySelectorAll("input[type='checkbox']"));
+                        for (let i = 0; i < boxes.length; i++) {
+                            const box = boxes[i];
+                            const container = box.closest('tr, li, p, label, div') || box.parentElement;
+                            const txt = (container ? container.innerText || container.textContent : '') || '';
+                            if (rx.test(txt)) return i;
+                            if (box.id) {
+                                const lbl = document.querySelector(`label[for="${CSS.escape(box.id)}"]`);
+                                if (lbl && rx.test(lbl.innerText || lbl.textContent || '')) return i;
+                            }
+                        }
+                        return -1;
+                    }""",
+                    pat,
+                )
+                if isinstance(matched_idx, int) and matched_idx >= 0:
+                    return scope.locator("input[type='checkbox']").nth(matched_idx)
             except Exception:
                 pass
 
@@ -166,6 +192,17 @@ def _has_quick_submit_options(page: Page) -> bool:
     return False
 
 
+def _wait_for_quick_submit_options(page: Page, timeout_ms: int = 12000) -> bool:
+    import time
+
+    deadline = time.time() + (timeout_ms / 1000.0)
+    while time.time() < deadline:
+        if _has_quick_submit_options(page):
+            return True
+        page.wait_for_timeout(300)
+    return _has_quick_submit_options(page)
+
+
 def open_quick_submit_and_configure(page: Page) -> None:
     """Open Quick Submit, enable the 4 search options + No Repository, verify all, and click Submit."""
     ensure_signed_in(page)
@@ -188,11 +225,12 @@ def open_quick_submit_and_configure(page: Page) -> None:
         if nav.count() > 0:
             nav.first.click()
             page.wait_for_load_state("domcontentloaded", timeout=20000)
+            _wait_for_quick_submit_options(page, timeout_ms=3000)
 
     ensure_signed_in(page)
 
     # Step B: In Turnitin Classic, Quick Submit tab opens the Quick Submit Inbox first;
-    # click its "Submit" button/link to enter the Quick Submit settings page.
+    # click its "Submit" button/link to enter t_custom_search.asp (Quick Submit settings).
     if not _has_quick_submit_options(page):
         enter_submit = page.locator(
             "a:has-text('Submit'), button:has-text('Submit'), "
@@ -201,6 +239,7 @@ def open_quick_submit_and_configure(page: Page) -> None:
         if enter_submit.count() > 0 and enter_submit.first.is_visible():
             enter_submit.first.click()
             page.wait_for_load_state("domcontentloaded", timeout=20000)
+            _wait_for_quick_submit_options(page, timeout_ms=12000)
 
     ensure_signed_in(page)
 
@@ -272,18 +311,27 @@ def open_quick_submit_and_configure(page: Page) -> None:
         raise ConfigVerificationError(["Quick Submit 'Submit' button"])
     submit_btn.click()
     page.wait_for_load_state("domcontentloaded", timeout=20000)
+    # Wait for Single File Upload form to appear
+    try:
+        page.locator("input[type='file']").first.wait_for(state="attached", timeout=15000)
+    except Exception:
+        pass
 
 
 def _fill_by_selectors(page: Page, selectors: list[str], label_text: str, value: str) -> None:
-    for sel in selectors:
-        loc = page.locator(sel)
-        if loc.count() > 0 and loc.first.is_visible():
-            loc.first.fill(value)
-            return
-    by_label = page.get_by_label(label_text, exact=False)
-    if by_label.count() > 0:
-        by_label.first.fill(value)
-        return
+    for scope in _get_search_scopes(page):
+        for sel in selectors:
+            loc = scope.locator(sel)
+            if loc.count() > 0 and loc.first.is_visible():
+                loc.first.fill(value)
+                return
+        try:
+            by_label = scope.get_by_label(label_text, exact=False)
+            if by_label.count() > 0:
+                by_label.first.fill(value)
+                return
+        except Exception:
+            pass
     raise RuntimeError(f"Could not find input field for '{label_text}'.")
 
 
@@ -317,24 +365,37 @@ def upload_single_file(
     )
 
     # Choose "From this computer" if a source selector/button/radio exists
-    from_computer = page.locator(
-        "button:has-text('From this computer'), a:has-text('From this computer'), "
-        "label:has-text('From this computer'), [data-testid='from-this-computer']"
-    )
-    if from_computer.count() > 0 and from_computer.first.is_visible():
-        from_computer.first.click()
+    for scope in _get_search_scopes(page):
+        from_computer = scope.locator(
+            "button:has-text('From this computer'), a:has-text('From this computer'), "
+            "label:has-text('From this computer'), [data-testid='from-this-computer']"
+        )
+        if from_computer.count() > 0 and from_computer.first.is_visible():
+            from_computer.first.click()
+            break
 
-    file_input = page.locator("input[type='file']")
-    if file_input.count() == 0:
+    file_input = None
+    for scope in _get_search_scopes(page):
+        cand = scope.locator("input[type='file']")
+        if cand.count() > 0:
+            file_input = cand.first
+            break
+    if file_input is None:
         raise RuntimeError("Could not find file upload input on Single File Upload page.")
-    file_input.first.set_input_files(file_path)
+    file_input.set_input_files(file_path)
 
-    upload_btn = page.locator(
-        "button:has-text('Upload'), input[type='submit'][value*='Upload' i], [data-testid='upload-btn']"
-    )
-    if upload_btn.count() == 0:
+    upload_btn = None
+    for scope in _get_search_scopes(page):
+        cand = scope.locator(
+            "button:has-text('Upload'), input[type='submit'][value*='Upload' i], "
+            "input[type='button'][value*='Upload' i], [data-testid='upload-btn']"
+        )
+        if cand.count() > 0:
+            upload_btn = cand.first
+            break
+    if upload_btn is None:
         raise RuntimeError("Could not find 'Upload' button on Single File Upload page.")
-    upload_btn.first.click()
+    upload_btn.click()
     page.wait_for_load_state("domcontentloaded", timeout=30000)
 
 
@@ -347,12 +408,30 @@ def verify_preview_and_confirm_once(
     """Verify file and title on preview page, click Confirm ONCE, and return (submission_id, timestamp)."""
     ensure_signed_in(page)
 
-    confirm_btn = page.locator(
-        "button:has-text('Confirm'), input[type='submit'][value*='Confirm' i], [data-testid='confirm-btn']"
-    )
-    confirm_btn.first.wait_for(state="visible", timeout=30000)
+    confirm_btn = None
+    import time
 
-    body_text = page.locator("body").inner_text()
+    deadline = time.time() + 45.0
+    while time.time() < deadline and confirm_btn is None:
+        for scope in _get_search_scopes(page):
+            cand = scope.locator(
+                "button:has-text('Confirm'), input[type='submit'][value*='Confirm' i], "
+                "input[type='button'][value*='Confirm' i], [data-testid='confirm-btn']"
+            )
+            if cand.count() > 0 and cand.first.is_visible():
+                confirm_btn = cand.first
+                target_scope = scope
+                break
+        if confirm_btn is None:
+            page.wait_for_timeout(400)
+
+    if confirm_btn is None:
+        raise UncertainConfirmError(
+            "Timed out waiting for the submission preview 'Confirm' button. "
+            "Checking inbox before taking any further action."
+        )
+
+    body_text = target_scope.locator("body").inner_text()
     expected_filename = Path(expected_file_path).name
     expected_stem = Path(expected_file_path).stem
 
@@ -370,7 +449,7 @@ def verify_preview_and_confirm_once(
         on_before_confirm()
 
     try:
-        confirm_btn.first.click()
+        confirm_btn.click()
         page.wait_for_load_state("domcontentloaded", timeout=30000)
     except Exception as exc:
         raise UncertainConfirmError(

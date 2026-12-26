@@ -54,14 +54,25 @@ def find_or_open_turnitin_tab(
         )
 
     # Search all open/pinned tabs across contexts for an existing Turnitin tab
+    # Prefer a tab that is already signed in if multiple Turnitin tabs are open
+    fallback_match: Optional[tuple[BrowserContext, Page]] = None
     for ctx in contexts:
         for page in ctx.pages:
             try:
                 if _is_turnitin_url(page.url, target_base):
-                    page.bring_to_front()
-                    return ctx, page
+                    needs_login, _ = is_login_or_otp_required(page)
+                    if not needs_login:
+                        page.bring_to_front()
+                        return ctx, page
+                    if fallback_match is None:
+                        fallback_match = (ctx, page)
             except Exception:
                 continue
+
+    if fallback_match is not None:
+        ctx, page = fallback_match
+        page.bring_to_front()
+        return ctx, page
 
     # Fallback: open Turnitin in the primary active context (reusing cookies/session)
     primary_ctx = contexts[0]
