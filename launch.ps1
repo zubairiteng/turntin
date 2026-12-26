@@ -16,13 +16,11 @@ function Test-Port9222 {
 }
 
 function Find-EdgeExecutable {
-    # 1. Grab path from currently running msedge process (most reliable!)
     $running = Get-Process -Name "msedge" -ErrorAction SilentlyContinue |
         Where-Object { $_.Path } |
         Select-Object -First 1 -ExpandProperty Path
     if ($running -and (Test-Path $running)) { return $running }
 
-    # 2. Standard installation paths
     $candidates = @(
         "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
         "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe",
@@ -33,7 +31,6 @@ function Find-EdgeExecutable {
         if ($p -and (Test-Path $p)) { return $p }
     }
 
-    # 3. Windows Registry App Paths
     $regKeys = @(
         "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\msedge.exe",
         "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\msedge.exe",
@@ -46,34 +43,46 @@ function Find-EdgeExecutable {
         } catch {}
     }
 
-    # 4. PATH lookup
     $cmd = Get-Command "msedge.exe" -ErrorAction SilentlyContinue
     if ($cmd -and $cmd.Source) { return $cmd.Source }
 
     return $null
 }
 
-# 1. Ensure Edge is running with remote debugging port 9222
+# 1. Start a dedicated persistent Edge window with CDP port 9222 WITHOUT closing existing Edge
 if (Test-Port9222) {
-    Write-Host "[1/3] Microsoft Edge debugging port 9222 is already active." -ForegroundColor Green
+    Write-Host "[1/3] Edge automation port 9222 is already active." -ForegroundColor Green
 } else {
-    Write-Host "[1/3] Preparing Microsoft Edge with debugging port 9222..."
+    Write-Host "[1/3] Opening dedicated Edge window for Turnitin (leaving your existing browser untouched)..."
     $edgeExe = Find-EdgeExecutable
     if (-not $edgeExe) {
         Write-Host "ERROR: Microsoft Edge (msedge.exe) could not be found on this PC." -ForegroundColor Red
         Read-Host "Press Enter to exit"
         exit 1
     }
-    Write-Host "      Found Edge: $edgeExe" -ForegroundColor DarkGray
 
-    Get-Process -Name "msedge" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-    Start-Sleep -Seconds 1
-    Start-Process -FilePath $edgeExe -ArgumentList "--remote-debugging-port=9222"
+    $profileDir = Join-Path $env:USERPROFILE ".turnitin_quick_submit\edge_profile"
+    if (-not (Test-Path $profileDir)) {
+        New-Item -ItemType Directory -Path $profileDir -Force | Out-Null
+    }
 
-    # Wait up to 8 seconds for CDP port 9222
-    for ($i = 0; $i -lt 16; $i++) {
-        if (Test-Port9222) { break }
+    Start-Process -FilePath $edgeExe -ArgumentList @(
+        "--remote-debugging-port=9222",
+        "--user-data-dir=`"$profileDir`"",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "https://www.turnitin.com/"
+    )
+
+    $ready = $false
+    for ($i = 0; $i -lt 20; $i++) {
+        if (Test-Port9222) { $ready = $true; break }
         Start-Sleep -Milliseconds 500
+    }
+    if ($ready) {
+        Write-Host "      Edge automation port 9222 is ready." -ForegroundColor Green
+    } else {
+        Write-Host "WARNING: Port 9222 did not respond yet; continuing anyway..." -ForegroundColor Yellow
     }
 }
 
@@ -82,9 +91,7 @@ $venvPython = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
 if (-not (Test-Path $venvPython)) {
     Write-Host "[2/3] Setting up Python environment (first run only)..."
     $pyCmd = Get-Command "python" -ErrorAction SilentlyContinue
-    if (-not $pyCmd) {
-        $pyCmd = Get-Command "py" -ErrorAction SilentlyContinue
-    }
+    if (-not $pyCmd) { $pyCmd = Get-Command "py" -ErrorAction SilentlyContinue }
     if (-not $pyCmd) {
         Write-Host "ERROR: Python 3.10+ is required. Install from https://www.python.org/downloads/ (check 'Add Python to PATH')." -ForegroundColor Red
         Read-Host "Press Enter to exit"

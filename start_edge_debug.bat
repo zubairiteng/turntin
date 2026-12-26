@@ -14,6 +14,8 @@ if "%EDGE_EXE%"=="" (
     exit /b 1
 )
 
-start "" "%EDGE_EXE%" --remote-debugging-port=9222
-echo Edge launched. Keep your Turnitin tab open/pinned and signed in.
+set "PROFILE_DIR=%UserProfile%\.turnitin_quick_submit\edge_profile"
+if not exist "%PROFILE_DIR%" mkdir "%PROFILE_DIR%"
+start "" "%EDGE_EXE%" --remote-debugging-port=9222 --user-data-dir="%PROFILE_DIR%" --no-first-run --no-default-browser-check https://www.turnitin.com/
+echo Dedicated Edge window launched with persistent Turnitin profile on port 9222.
 endlocal
