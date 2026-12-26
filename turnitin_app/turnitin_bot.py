@@ -66,82 +66,112 @@ def ensure_signed_in(page: Page) -> None:
         raise LoginRequiredError(reason)
 
 
+def _get_search_scopes(page: Page):
+    """Return main page plus any child frames (Turnitin Classic often uses iframes)."""
+    scopes = [page]
+    try:
+        for frame in page.frames:
+            if frame != page.main_frame:
+                scopes.append(frame)
+    except Exception:
+        pass
+    return scopes
+
+
 def _find_checkbox_for_label(page: Page, label_text: str) -> Optional[Locator]:
-    # 1. Try Playwright's built-in label lookup
-    try:
-        cb = page.get_by_label(label_text, exact=False)
-        if cb.count() > 0:
-            return cb.first
-    except Exception:
-        pass
+    # Accept minor punctuation variants (e.g. '&' vs 'and')
+    patterns = [label_text]
+    if "periodicals" in label_text.lower():
+        patterns.append("periodicals")
 
-    # 2. Try matching <label> containing text and its associated input or nested checkbox
-    try:
-        lbl = page.locator("label", has_text=label_text)
-        if lbl.count() > 0:
-            first_lbl = lbl.first
-            for_attr = first_lbl.get_attribute("for")
-            if for_attr:
-                target = page.locator(f"#{for_attr}")
-                if target.count() > 0:
-                    return target.first
-            nested = first_lbl.locator("input[type='checkbox']")
-            if nested.count() > 0:
-                return nested.first
-    except Exception:
-        pass
+    for scope in _get_search_scopes(page):
+        for pat in patterns:
+            # 1. Playwright's built-in label lookup
+            try:
+                cb = scope.get_by_label(pat, exact=False)
+                if cb.count() > 0:
+                    return cb.first
+            except Exception:
+                pass
 
-    # 3. Try row/container containing text with a checkbox inside
-    try:
-        row = page.locator("tr, div, li", has_text=label_text).filter(
-            has=page.locator("input[type='checkbox']")
-        )
-        if row.count() > 0:
-            return row.first.locator("input[type='checkbox']").first
-    except Exception:
-        pass
+            # 2. <label> containing text -> 'for' attribute or nested checkbox
+            try:
+                lbl = scope.locator("label", has_text=re.compile(re.escape(pat), re.IGNORECASE))
+                if lbl.count() > 0:
+                    first_lbl = lbl.first
+                    for_attr = first_lbl.get_attribute("for")
+                    if for_attr:
+                        target = scope.locator(f"#{for_attr}")
+                        if target.count() > 0:
+                            return target.first
+                    nested = first_lbl.locator("input[type='checkbox']")
+                    if nested.count() > 0:
+                        return nested.first
+            except Exception:
+                pass
+
+            # 3. Classic Turnitin table row / container containing text + checkbox
+            try:
+                row = scope.locator(
+                    "tr, div, li, p",
+                    has_text=re.compile(re.escape(pat), re.IGNORECASE),
+                ).filter(has=scope.locator("input[type='checkbox']"))
+                if row.count() > 0:
+                    # Pick the innermost/last matching container to avoid outer form wrappers
+                    return row.last.locator("input[type='checkbox']").first
+            except Exception:
+                pass
 
     return None
 
 
 def _find_repository_select(page: Page) -> Optional[Locator]:
-    for selector in (
-        "select[name*='repository' i]",
-        "select[id*='repository' i]",
-        "[data-testid='repository-select']",
-    ):
-        loc = page.locator(selector)
-        if loc.count() > 0:
-            return loc.first
+    for scope in _get_search_scopes(page):
+        for selector in (
+            "select[name*='repository' i]",
+            "select[id*='repository' i]",
+            "[data-testid='repository-select']",
+        ):
+            loc = scope.locator(selector)
+            if loc.count() > 0:
+                return loc.first
 
-    try:
-        by_label = page.get_by_label("Submit papers to", exact=False)
-        if by_label.count() > 0:
-            return by_label.first
-    except Exception:
-        pass
+        try:
+            by_label = scope.get_by_label("Submit papers to", exact=False)
+            if by_label.count() > 0:
+                return by_label.first
+        except Exception:
+            pass
 
-    try:
-        container = page.locator("div, tr, fieldset", has_text="Submit papers to").filter(
-            has=page.locator("select")
-        )
-        if container.count() > 0:
-            return container.first.locator("select").first
-    except Exception:
-        pass
+        try:
+            container = scope.locator(
+                "tr, div, fieldset",
+                has_text=re.compile(r"Submit papers to", re.IGNORECASE),
+            ).filter(has=scope.locator("select"))
+            if container.count() > 0:
+                return container.last.locator("select").first
+        except Exception:
+            pass
 
     return None
+
+
+def _has_quick_submit_options(page: Page) -> bool:
+    for scope in _get_search_scopes(page):
+        try:
+            if scope.locator("text=/Search the internet/i").count() > 0:
+                return True
+        except Exception:
+            continue
+    return False
 
 
 def open_quick_submit_and_configure(page: Page) -> None:
     """Open Quick Submit, enable the 4 search options + No Repository, verify all, and click Submit."""
     ensure_signed_in(page)
 
-    # Navigate to Quick Submit if not already on the settings page
-    quick_submit_heading = page.locator(
-        "h1:has-text('Quick Submit'), h2:has-text('Quick Submit'), [data-testid='quick-submit-settings']"
-    )
-    if quick_submit_heading.count() == 0 or not quick_submit_heading.first.is_visible():
+    # Step A: If Quick Submit options aren't visible yet, navigate to Quick Submit tab
+    if not _has_quick_submit_options(page):
         nav = page.locator(
             "a:has-text('Quick Submit'), button:has-text('Quick Submit'), [data-testid='quick-submit-nav']"
         )
@@ -157,6 +187,19 @@ def open_quick_submit_and_configure(page: Page) -> None:
                 )
         if nav.count() > 0:
             nav.first.click()
+            page.wait_for_load_state("domcontentloaded", timeout=20000)
+
+    ensure_signed_in(page)
+
+    # Step B: In Turnitin Classic, Quick Submit tab opens the Quick Submit Inbox first;
+    # click its "Submit" button/link to enter the Quick Submit settings page.
+    if not _has_quick_submit_options(page):
+        enter_submit = page.locator(
+            "a:has-text('Submit'), button:has-text('Submit'), "
+            "input[type='button'][value*='Submit' i], input[type='submit'][value*='Submit' i]"
+        )
+        if enter_submit.count() > 0 and enter_submit.first.is_visible():
+            enter_submit.first.click()
             page.wait_for_load_state("domcontentloaded", timeout=20000)
 
     ensure_signed_in(page)
@@ -183,7 +226,6 @@ def open_quick_submit_and_configure(page: Page) -> None:
         missing_or_unverified.append(f"Submit papers to: {REQUIRED_REPOSITORY_OPTION}")
     else:
         try:
-            # Find matching option label case-insensitively
             options = repo_select.locator("option").all()
             matched_value: Optional[str] = None
             for opt in options:
@@ -213,16 +255,22 @@ def open_quick_submit_and_configure(page: Page) -> None:
                 missing_or_unverified.append(option_label)
 
     if missing_or_unverified:
+        missing_or_unverified.append(f"(Current URL: {page.url})")
         raise ConfigVerificationError(missing_or_unverified)
 
     # All 4 options and No Repository verified -> click Submit
-    submit_btn = page.locator(
-        "button[type='submit']:has-text('Submit'), input[type='submit'][value*='Submit' i], "
-        "button:has-text('Submit'), [data-testid='quick-submit-next']"
-    )
-    if submit_btn.count() == 0:
+    submit_btn = None
+    for scope in _get_search_scopes(page):
+        cand = scope.locator(
+            "button[type='submit']:has-text('Submit'), input[type='submit'][value*='Submit' i], "
+            "button:has-text('Submit'), [data-testid='quick-submit-next']"
+        )
+        if cand.count() > 0:
+            submit_btn = cand.first
+            break
+    if submit_btn is None:
         raise ConfigVerificationError(["Quick Submit 'Submit' button"])
-    submit_btn.first.click()
+    submit_btn.click()
     page.wait_for_load_state("domcontentloaded", timeout=20000)
 
 
