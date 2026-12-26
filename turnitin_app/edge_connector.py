@@ -5,7 +5,7 @@ from urllib.parse import urlparse
 
 from playwright.sync_api import Browser, BrowserContext, Page, Playwright
 
-from .config import CUSTOM_TURNITIN_URL, DEFAULT_TURNITIN_DOMAINS, EDGE_CDP_URL
+from .config import CUSTOM_TURNITIN_URL, DEFAULT_TURNITIN_URL, DEFAULT_TURNITIN_DOMAINS, EDGE_CDP_URL
 
 
 class EdgeConnectionError(RuntimeError):

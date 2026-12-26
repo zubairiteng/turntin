@@ -25,6 +25,7 @@ from .models import (
 from .state_store import StateStore
 from .summary import build_results_summary
 from .turnitin_bot import (
+    AIReportOutcome,
     AmbiguousSubmissionError,
     ConfigVerificationError,
     PreviewVerificationError,
@@ -507,12 +508,16 @@ class JobManager:
             status=StageStatus.IN_PROGRESS,
             message="Opening Feedback Studio to record similarity score and download Current View PDF.",
         )
+        def notify(message: str) -> None:
+            self.store.append_stage(job_id, stage="manual_action", status=StageStatus.WARNING, message=message)
+
         sim_val, sim_status, sim_pdf, studio_page = open_feedback_studio_and_get_similarity(
             page,
             context,
             match,
             output_folder=job.inputs.output_folder,
             submission_title=job.inputs.submission_title,
+            notify=notify,
         )
         job = self.store.get_job(job_id)
         assert job is not None
@@ -539,8 +544,9 @@ class JobManager:
             status=StageStatus.IN_PROGRESS,
             message="Checking AI Writing Detection for the submission.",
         )
-        ai_outcome = check_ai_writing_and_download(
+        ai_outcome = AIReportOutcome(False, None, "Not ready", None) if studio_page is None else check_ai_writing_and_download(
             studio_page,
+            notify=notify,
             output_folder=job.inputs.output_folder,
             submission_id=match.submission_id,
             submission_title=job.inputs.submission_title,

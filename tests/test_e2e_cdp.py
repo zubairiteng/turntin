@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+os.environ["TURNITIN_CONFIRM_WAIT_MS"] = "1000"
 import subprocess
 import tempfile
 import time
@@ -14,7 +16,7 @@ from turnitin_app.models import JobInput, JobStatus
 from turnitin_app.state_store import StateStore
 
 
-def _wait_until(predicate, timeout: float = 20.0, interval: float = 0.25) -> None:
+def _wait_until(predicate, timeout: float = 35.0, interval: float = 0.25) -> None:
     deadline = time.time() + timeout
     while time.time() < deadline:
         if predicate():

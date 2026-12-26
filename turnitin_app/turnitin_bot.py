@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -233,7 +234,7 @@ def open_quick_submit_and_configure(page: Page) -> None:
     # click its "Submit" button/link to enter t_custom_search.asp (Quick Submit settings).
     if not _has_quick_submit_options(page):
         enter_submit = page.locator(
-            "a:has-text('Submit'), button:has-text('Submit'), "
+            "a:text-is('Submit'), button:text-is('Submit'), "
             "input[type='button'][value*='Submit' i], input[type='submit'][value*='Submit' i]"
         )
         if enter_submit.count() > 0 and enter_submit.first.is_visible():
@@ -302,7 +303,7 @@ def open_quick_submit_and_configure(page: Page) -> None:
     for scope in _get_search_scopes(page):
         cand = scope.locator(
             "button[type='submit']:has-text('Submit'), input[type='submit'][value*='Submit' i], "
-            "button:has-text('Submit'), [data-testid='quick-submit-next']"
+            "button:text-is('Submit'), [data-testid='quick-submit-next']"
         )
         if cand.count() > 0:
             submit_btn = cand.first
@@ -450,7 +451,9 @@ def verify_preview_and_confirm_once(
 
     try:
         confirm_btn.click()
-        page.wait_for_load_state("domcontentloaded", timeout=30000)
+        page.get_by_text(re.compile(r"(Submission|Paper)\s*ID\s*[:#]?\s*\d{4,}", re.I)).or_(
+            page.locator("[data-testid='submission-id'], .submission-id")
+        ).first.wait_for(timeout=int(os.environ.get("TURNITIN_CONFIRM_WAIT_MS", "90000")))
     except Exception as exc:
         raise UncertainConfirmError(
             f"Outcome after clicking Confirm is uncertain ({exc}). "
@@ -507,7 +510,12 @@ def _navigate_to_inbox(page: Page) -> None:
             page.wait_for_load_state("domcontentloaded", timeout=20000)
             return
 
-    page.reload(wait_until="domcontentloaded", timeout=20000)
+    quick = page.locator("a:has-text('Quick Submit')")
+    if quick.count() > 0 and quick.first.is_visible():
+        quick.first.click()
+    else:
+        page.reload(wait_until="domcontentloaded", timeout=20000)
+    page.wait_for_load_state("load", timeout=20000)
 
 
 def find_submission_in_inbox(
@@ -592,135 +600,156 @@ def find_submission_in_inbox(
     )
 
 
-def open_feedback_studio_and_get_similarity(
-    page: Page,
-    context: BrowserContext,
-    match: InboxMatch,
-    output_folder: str,
-    submission_title: str,
-) -> tuple[Optional[str], str, Optional[str], Page]:
-    """Open the matched row's similarity score in Feedback Studio, record exact score, and download Current View PDF."""
-    rows = page.locator("table tbody tr, [data-testid='inbox-row']")
-    row = rows.nth(match.row_index)
-    score_link = row.locator(
-        "[data-testid='similarity-link'], a.similarity-link, [data-testid='similarity-score'] a, a:has-text('%')"
-    )
-    if score_link.count() == 0:
-        raise RuntimeError(
-            f"Similarity score link is not available yet for submission {match.submission_id}."
-        )
+PERCENT = re.compile(r"(\*|\d{1,3})\s*%")
 
-    studio_page = page
+
+def _first_visible(page: Page, locators: list[Locator], wait_ms: int = 20000) -> Optional[Locator]:
+    """Poll several candidate locators (Playwright CSS/text also pierces open shadow DOM)."""
+    for _ in range(max(1, wait_ms // 500)):
+        for loc in locators:
+            try:
+                for i in range(min(loc.count(), 5)):
+                    if loc.nth(i).is_visible():
+                        return loc.nth(i)
+            except Exception:
+                pass
+        page.wait_for_timeout(500)
+    return None
+
+
+def _capture_download(page: Page, dest: Path, click: Callable[[], None], what: str,
+                      notify: Optional[Callable[[str], None]], manual_ms: int = 180000) -> Optional[str]:
+    """Try an automatic click; if no file arrives, let the user click Download in the browser."""
+    got: list = []
+    hooked: list[Page] = []
+
+    def on_download(download) -> None:
+        got.append(download)
+
+    def hook(p: Page) -> None:
+        p.on("download", on_download)
+        hooked.append(p)
+
+    for p in page.context.pages:
+        hook(p)
+    page.context.on("page", hook)
+
+    def wait(ms: int) -> None:
+        waited = 0
+        while not got and waited < ms:
+            page.wait_for_timeout(500)
+            waited += 500
+
     try:
-        with context.expect_page(timeout=4000) as new_page_info:
-            score_link.first.click()
-        studio_page = new_page_info.value
-        studio_page.wait_for_load_state("domcontentloaded", timeout=30000)
-    except Exception:
-        # Opened in same tab
-        page.wait_for_load_state("domcontentloaded", timeout=30000)
-        studio_page = page
+        try:
+            click()
+            wait(30000)
+        except Exception:
+            pass
+        if not got and notify and manual_ms:
+            notify(f"Could not download the {what} automatically. In the browser, download it "
+                   f"yourself within {manual_ms // 60000} minutes; the tool will save it.")
+            page.bring_to_front()
+            wait(manual_ms)
+        if not got:
+            return None
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        got[0].save_as(str(dest))
+    finally:
+        page.context.remove_listener("page", hook)
+        for p in hooked:
+            p.remove_listener("download", on_download)
 
-    # Read exact displayed similarity percentage / label
-    score_el = studio_page.locator(
-        "[data-testid='similarity-percentage'], .similarity-percentage, .similarity-score-value"
-    )
-    raw_score = ""
-    if score_el.count() > 0:
-        raw_score = score_el.first.inner_text().strip()
-    elif match.similarity_text:
-        raw_score = match.similarity_text.strip()
+    if dest.read_bytes()[:4] != b"%PDF":
+        dest.unlink()
+        return None
+    return str(dest)
 
-    if not raw_score or raw_score in {"--", "N/A", "Unavailable", "Pending"}:
-        display_value = None
-        status_label = raw_score or "Unavailable"
-    else:
-        display_value = raw_score
-        status_label = "Available"
 
-    # Download Current View PDF
-    out_dir = Path(output_folder)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    safe_title = _sanitize_filename(submission_title)
-    dest_pdf = out_dir / f"{safe_title}_{match.submission_id}_similarity.pdf"
+def _click_and_follow(page: Page, context: BrowserContext, target: Locator) -> Page:
+    """Click and return the new tab if one opens, else the same page."""
+    before = set(context.pages)
+    target.click()
+    page.wait_for_timeout(3000)
+    new = [p for p in context.pages if p not in before]
+    result = new[-1] if new else page
+    result.wait_for_load_state("domcontentloaded", timeout=30000)
+    return result
 
-    download_trigger = studio_page.locator(
-        "button:has-text('Current View'), a:has-text('Current View'), [data-testid='download-current-view']"
-    )
-    if download_trigger.count() == 0:
-        # Try opening a Download menu first
-        menu_btn = studio_page.locator(
-            "button:has-text('Download'), [data-testid='download-menu']"
-        )
-        if menu_btn.count() > 0:
-            menu_btn.first.click()
-            download_trigger = studio_page.locator(
-                "button:has-text('Current View'), a:has-text('Current View'), [data-testid='download-current-view']"
-            )
 
-    saved_path: Optional[str] = None
-    if download_trigger.count() > 0:
-        with studio_page.expect_download(timeout=30000) as dl_info:
-            download_trigger.first.click()
-        download = dl_info.value
-        download.save_as(str(dest_pdf))
-        saved_path = str(dest_pdf)
+def open_feedback_studio_and_get_similarity(
+    page: Page, context: BrowserContext, match: InboxMatch, output_folder: str,
+    submission_title: str, notify: Optional[Callable[[str], None]] = None,
+) -> tuple[Optional[str], str, Optional[str], Optional[Page]]:
+    row = page.locator("table tbody tr, [data-testid='inbox-row']").nth(match.row_index)
+    link = row.locator("[data-testid='similarity-link'], a.similarity-link, "
+                       "[data-testid='similarity-score'] a, a:has-text('%')")
+    if link.count() == 0:
+        return None, "Not ready", None, None
+    inbox_score = PERCENT.search(link.first.inner_text())
+    studio = _click_and_follow(page, context, link.first)
 
-    return display_value, status_label, saved_path, studio_page
+    score = _first_visible(studio, [
+        studio.locator("[data-testid='similarity-percentage'], .similarity-percentage, .similarity-score-value"),
+        studio.get_by_text(re.compile(r"\d{1,3}\s*%\s*Overall Similarity", re.I)),
+    ])
+    found = PERCENT.search(score.inner_text()) if score else None
+    found = found or inbox_score
+    value = f"{found.group(1)}%" if found else None
+
+    dest = Path(output_folder) / f"{_sanitize_filename(submission_title)}_{match.submission_id}_similarity.pdf"
+
+    def click() -> None:
+        view = studio.locator("[data-testid='download-current-view']").or_(studio.get_by_text("Current View"))
+        if not _first_visible(studio, [view], 3000):
+            menu = _first_visible(studio, [
+                studio.locator("[data-testid='download-menu'], tii-sws-download-btn-mfe"),
+                studio.get_by_role("button", name=re.compile("download", re.I)),
+            ])
+            if menu:
+                menu.click()
+        target = _first_visible(studio, [view])
+        if target:
+            target.click()
+
+    saved = _capture_download(studio, dest, click, "similarity Current View PDF", notify)
+    return value, "Available" if value else "Unavailable", saved, studio
 
 
 def check_ai_writing_and_download(
-    studio_page: Page,
-    output_folder: str,
-    submission_id: str,
-    submission_title: str,
+    studio_page: Page, output_folder: str, submission_id: str, submission_title: str,
+    notify: Optional[Callable[[str], None]] = None,
 ) -> AIReportOutcome:
-    """Check AI Writing Detection in Feedback Studio; download PDF if available."""
-    ai_tab = studio_page.locator(
-        "button:has-text('AI Writing'), a:has-text('AI Writing'), [data-testid='ai-writing-tab']"
-    )
-    if ai_tab.count() > 0 and ai_tab.first.is_visible():
-        ai_tab.first.click()
-        studio_page.wait_for_load_state("domcontentloaded", timeout=15000)
+    context = studio_page.context
+    tab = _first_visible(studio_page, [
+        studio_page.locator("[data-testid='ai-writing-tab'], tii-aiw-button"),
+        studio_page.get_by_role("button", name=re.compile(r"\bAI\b")),
+    ], 10000)
+    report = _click_and_follow(studio_page, context, tab) if tab else studio_page
 
-    ai_status_el = studio_page.locator(
-        "[data-testid='ai-writing-score'], .ai-writing-score, [data-testid='ai-score']"
-    )
-    raw_ai = ai_status_el.first.inner_text().strip() if ai_status_el.count() > 0 else ""
-    raw_lower = raw_ai.lower()
+    el = _first_visible(report, [
+        report.locator("[data-testid='ai-writing-score'], .ai-writing-score, [data-testid='ai-score']"),
+        report.get_by_text(re.compile(r"(\*|\d{1,3})\s*%\s*(detected as|AI)", re.I)),
+    ])
+    raw = el.inner_text().strip() if el else ""
+    found = PERCENT.search(raw)
+    if not found:
+        return AIReportOutcome(False, None, raw or "Unavailable", None)
 
-    unavailable_markers = ("unavailable", "processing", "pending", "generating", "in progress", "not ready")
-    if not raw_ai or any(m in raw_lower for m in unavailable_markers) or raw_ai == "--":
-        return AIReportOutcome(
-            available=False,
-            display_value=None,
-            status_label=raw_ai or "Unavailable",
-            pdf_path=None,
-        )
+    suppressed = found.group(1) == "*"
+    dest = Path(output_folder) / f"{_sanitize_filename(submission_title)}_{submission_id}_ai_writing.pdf"
 
-    # Available (could be e.g. "24%", "*% (1-19%)", "0%")
-    is_suppressed = "*%" in raw_ai or "suppressed" in raw_lower
-    status_label = "Suppressed / Below 20% threshold" if is_suppressed else "Available"
+    def click() -> None:
+        locs = [report.locator("[data-testid='download-ai-report']"),
+                report.get_by_role("button", name=re.compile("download", re.I))]
+        btn = _first_visible(report, locs)
+        if btn:
+            btn.click()
+            option = _first_visible(report, [report.get_by_text(re.compile("AI (Writing )?Report", re.I))
+                                             .and_(report.get_by_role("menuitem"))], 3000)
+            if option:
+                option.click()
 
-    out_dir = Path(output_folder)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    safe_title = _sanitize_filename(submission_title)
-    dest_pdf = out_dir / f"{safe_title}_{submission_id}_ai_writing.pdf"
-
-    ai_dl_btn = studio_page.locator(
-        "[data-testid='download-ai-report'], button:has-text('Download AI'), a:has-text('Download AI')"
-    )
-    saved_path: Optional[str] = None
-    if ai_dl_btn.count() > 0 and ai_dl_btn.first.is_visible():
-        with studio_page.expect_download(timeout=30000) as dl_info:
-            ai_dl_btn.first.click()
-        download = dl_info.value
-        download.save_as(str(dest_pdf))
-        saved_path = str(dest_pdf)
-
-    return AIReportOutcome(
-        available=True,
-        display_value=raw_ai,
-        status_label=status_label,
-        pdf_path=saved_path,
-    )
+    saved = _capture_download(report, dest, click, "AI writing report PDF", notify)
+    label = "Below 20% (exact value not shown by Turnitin)" if suppressed else "Available"
+    return AIReportOutcome(True, f"{found.group(1)}%", label, saved)

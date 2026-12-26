@@ -58,3 +58,10 @@ Your browser will open **`http://127.0.0.1:8765`**:
 - `TURNITIN_APP_PORT`: Default `8765`
 - `TURNITIN_DATA_DIR`: Default `~/.turnitin_quick_submit`
 - `TURNITIN_AI_RECHECK_SECONDS`: Default `600` (10 minutes)
+
+## When a report does not download automatically
+Turnitin changes its Feedback Studio page often. The tool first clicks Download itself. If no file arrives,
+the progress list asks you to download it in the browser; you have 3 minutes and the tool saves the file.
+A missing score is shown as unavailable, never as 0%.
+
+Tests run against a mock Turnitin page, not the real site. Check the first real run yourself.
